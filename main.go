@@ -1,12 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
 	"os"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -55,8 +56,7 @@ func main() {
 
 		if !*xduMode {
 			for _, obj := range out.Contents {
-				sizeKiB := (*obj.Size + 1023) / 1024
-				fmt.Printf("%d\t%s\n", sizeKiB, *obj.Key)
+				fmt.Printf("%d\t%s\n", sizeKiB(*obj.Size), *obj.Key)
 			}
 		} else {
 			for _, obj := range out.Contents {
@@ -102,14 +102,13 @@ func ancestors(key string) []string {
 }
 
 func printXdu(objects []object, bucket string) {
-	sort.Slice(objects, func(i, j int) bool {
-		return objects[i].key < objects[j].key
+	slices.SortFunc(objects, func(a, b object) int {
+		return cmp.Compare(a.key, b.key)
 	})
 
-	// Accumulate directory sizes and track explicit directory objects.
-	dirSizes := make(map[string]int64)     // cumulative KiB per directory prefix
-	dirExplicit := make(map[string]int64)  // KiB from explicit directory objects (keys ending in /)
-	var files []object                     // non-directory objects only
+	// Accumulate directory sizes.
+	dirSizes := make(map[string]int64) // cumulative KiB per directory prefix
+	var files []object                 // non-directory objects only
 
 	var rootTotal int64
 
@@ -118,9 +117,8 @@ func printXdu(objects []object, bucket string) {
 		rootTotal += kib
 
 		if strings.HasSuffix(obj.key, "/") {
-			// Explicit directory object — fold its size into the directory summary.
-			dirExplicit[obj.key] += kib
-			// Also accumulate into ancestor directories.
+			// Explicit directory object — fold its size into itself and ancestors.
+			dirSizes[obj.key] += kib
 			for _, anc := range ancestors(strings.TrimSuffix(obj.key, "/")) {
 				dirSizes[anc] += kib
 			}
@@ -154,7 +152,7 @@ func printXdu(objects []object, bucket string) {
 		dir := currentDir
 		for dir != "" && !strings.HasPrefix(nextDir, dir) {
 			if !printed[dir] {
-				total := dirSizes[dir] + dirExplicit[dir]
+				total := dirSizes[dir]
 				fmt.Printf("%d\t%s%s\n", total, prefix, dir)
 				printed[dir] = true
 			}
@@ -170,24 +168,15 @@ func printXdu(objects []object, bucket string) {
 			remaining = append(remaining, dir)
 		}
 	}
-	// Also include explicit dirs not in dirSizes.
-	for dir := range dirExplicit {
-		if !printed[dir] && dirSizes[dir] == 0 {
-			remaining = append(remaining, dir)
-		}
-	}
 	// Sort deepest first.
-	sort.Slice(remaining, func(i, j int) bool {
-		ci := strings.Count(remaining[i], "/")
-		cj := strings.Count(remaining[j], "/")
-		if ci != cj {
-			return ci > cj
+	slices.SortFunc(remaining, func(a, b string) int {
+		if c := cmp.Compare(strings.Count(b, "/"), strings.Count(a, "/")); c != 0 {
+			return c
 		}
-		return remaining[i] < remaining[j]
+		return cmp.Compare(a, b)
 	})
 	for _, dir := range remaining {
-		total := dirSizes[dir] + dirExplicit[dir]
-		fmt.Printf("%d\t%s%s\n", total, prefix, dir)
+		fmt.Printf("%d\t%s%s\n", dirSizes[dir], prefix, dir)
 		printed[dir] = true
 	}
 
